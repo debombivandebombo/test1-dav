@@ -1,5 +1,6 @@
 import sys
 import os
+import re
 import time
 import queue
 from datetime import datetime
@@ -9,14 +10,16 @@ try:
     from PyQt6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
         QPushButton, QLabel, QDoubleSpinBox, QSpinBox, QGroupBox,
-        QStatusBar, QMessageBox, QComboBox, QCheckBox, QLineEdit
+        QStatusBar, QMessageBox, QComboBox, QCheckBox, QLineEdit,
+        QDialog, QFormLayout, QDialogButtonBox, QFileDialog
     )
     from PyQt6.QtCore import QThread, pyqtSignal
 except ImportError:
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
         QPushButton, QLabel, QDoubleSpinBox, QSpinBox, QGroupBox,
-        QStatusBar, QMessageBox, QComboBox, QCheckBox, QLineEdit
+        QStatusBar, QMessageBox, QComboBox, QCheckBox, QLineEdit,
+        QDialog, QFormLayout, QDialogButtonBox, QFileDialog
     )
     from PySide6.QtCore import QThread, Signal as pyqtSignal
 
@@ -48,6 +51,8 @@ RIS_PORT = 17000
 class VNAWorker(QThread):
     """Hilo en segundo plano para medir continuamente sin bloquear la interfaz gráfica."""
     data_ready = pyqtSignal(np.ndarray, np.ndarray, str)  # (freqs_ghz, sparams_complex, timestamp)
+    averaged_ready = pyqtSignal(dict)
+    averaged_failed = pyqtSignal(str)
     status_msg = pyqtSignal(str)
     error_occurred = pyqtSignal(str)
 
@@ -63,12 +68,151 @@ class VNAWorker(QThread):
         """Encola un comando para ejecutarse de forma segura en el hilo del VNA."""
         self.cmd_queue.put((cmd_name, kwargs))
 
+    def _capture_averaged_demo(self, kwargs: dict):
+        """Simula una captura promediada única en modo --demo."""
+        t0 = time.perf_counter()
+        n_sweeps = max(1, int(kwargs.get("n_sweeps", 10)))
+        settling_s = max(0.0, float(kwargs.get("settling_s", 0.0)))
+        save_raw = bool(kwargs.get("save_raw", False))
+        custom_sweep = bool(kwargs.get("custom_sweep", False))
+
+        if settling_s > 0.0:
+            time.sleep(min(settling_s, 2.0))
+
+        if custom_sweep:
+            f_start = float(kwargs.get("f_start", F_START))
+            f_stop = float(kwargs.get("f_stop", F_STOP))
+            points = max(11, int(kwargs.get("points", POINTS)))
+            freqs_hz = np.linspace(f_start, f_stop, points)
+        else:
+            freqs_hz = self.freqs if self.freqs is not None else np.linspace(F_START, F_STOP, POINTS)
+            points = len(freqs_hz)
+
+        rng = np.random.default_rng()
+        stack = np.zeros((n_sweeps, len(TRACE_LIST), points), dtype=np.complex64)
+        for sw in range(n_sweeps):
+            self.status_msg.emit(f"[DEMO] Promediando barrido {sw + 1}/{n_sweeps}...")
+            for i in range(len(TRACE_LIST)):
+                tau1 = (2.5 + 0.15 * i) / C_LIGHT
+                tau2 = (4.2 + 0.20 * i) / C_LIGHT
+                amp1 = 10 ** ((-42.0 - 2.0 * i) / 20.0)
+                amp2 = 10 ** ((-58.0 - 1.5 * i) / 20.0)
+                noise = rng.normal(0, 1e-4, points) + 1j * rng.normal(0, 1e-4, points)
+                stack[sw, i, :] = (
+                    amp1 * np.exp(-1j * 2 * np.pi * freqs_hz * tau1)
+                    + amp2 * np.exp(-1j * 2 * np.pi * freqs_hz * tau2)
+                    + noise
+                )
+            time.sleep(0.02)
+
+        sparams_avg = np.mean(stack, axis=0).astype(np.complex64)
+        ts = datetime.now().strftime('%H:%M:%S.%f')[:-3]
+        self.averaged_ready.emit({
+            "sparams_avg": sparams_avg,
+            "sparams_raw": stack if save_raw else None,
+            "freqs_hz": freqs_hz,
+            "timestamp": ts,
+            "elapsed_s": time.perf_counter() - t0,
+            "params": dict(kwargs),
+        })
+
+    def _capture_averaged_vna(self, kwargs: dict):
+        """Ejecuta una captura única promediada en el VNA Keysight (hardware o software) y restaura monitorización."""
+        t0 = time.perf_counter()
+        n_sweeps = max(1, int(kwargs.get("n_sweeps", 10)))
+        n_average = max(1, int(kwargs.get("n_average", n_sweeps)))
+        avg_mode = str(kwargs.get("avg_mode", "vna_hw"))
+        settling_s = max(0.0, float(kwargs.get("settling_s", 0.0)))
+        save_raw = bool(kwargs.get("save_raw", False))
+        custom_sweep = bool(kwargs.get("custom_sweep", False))
+        f_start = float(kwargs.get("f_start", F_START))
+        f_stop = float(kwargs.get("f_stop", F_STOP))
+        points = max(11, int(kwargs.get("points", POINTS)))
+        ifbw = float(kwargs.get("ifbw", IFBW))
+
+        if settling_s > 0.0:
+            self.status_msg.emit(f"Esperando estabilización ({settling_s:.2f} s)...")
+            time.sleep(settling_s)
+
+        sparams_raw = None
+        try:
+            if custom_sweep:
+                self.status_msg.emit(
+                    f"Configurando barrido personalizado ({f_start/1e9:.2f}-{f_stop/1e9:.2f} GHz, {points} pts, IFBW {ifbw/1e3:.1f} kHz)..."
+                )
+                self.vna.configure_multiple_sparams(
+                    sparam_list=SPARAM_LIST,
+                    f_start=f_start,
+                    f_stop=f_stop,
+                    points=points,
+                    ifbw=ifbw,
+                    pow_dbm_list=POW_DBM_LIST,
+                )
+                self.vna.calibration_on()
+                freqs_hz = self.vna.get_freq_vector()
+            else:
+                freqs_hz = self.freqs if self.freqs is not None else self.vna.get_freq_vector()
+
+            if avg_mode == "vna_hw":
+                self.status_msg.emit(
+                    f"Midiendo promedio hardware en VNA (sweeps={n_sweeps}, average={n_average})..."
+                )
+                self.vna.set_sweeps(sweeps=n_sweeps)
+                self.vna.set_average(avg_sweeps=n_average)
+                sparams_avg = self.vna.measure_multiple_traces_sparams(trace_list=TRACE_LIST).astype(np.complex64)
+            else:
+                self.vna.set_sweeps(sweeps=1)
+                self.vna.unset_average()
+                stack = np.zeros((n_sweeps, len(TRACE_LIST), len(freqs_hz)), dtype=np.complex64)
+                for sw in range(n_sweeps):
+                    self.status_msg.emit(f"Midiendo promedio software: barrido {sw + 1}/{n_sweeps}...")
+                    stack[sw] = self.vna.measure_multiple_traces_sparams(trace_list=TRACE_LIST).astype(np.complex64)
+                sparams_avg = np.mean(stack, axis=0).astype(np.complex64)
+                if save_raw:
+                    sparams_raw = stack
+
+            ts = datetime.now().strftime('%H:%M:%S.%f')[:-3]
+            self.averaged_ready.emit({
+                "sparams_avg": sparams_avg,
+                "sparams_raw": sparams_raw,
+                "freqs_hz": freqs_hz,
+                "timestamp": ts,
+                "elapsed_s": time.perf_counter() - t0,
+                "params": dict(kwargs),
+            })
+        finally:
+            if custom_sweep:
+                self.vna.configure_multiple_sparams(
+                    sparam_list=SPARAM_LIST,
+                    f_start=F_START,
+                    f_stop=F_STOP,
+                    points=POINTS,
+                    ifbw=IFBW,
+                    pow_dbm_list=POW_DBM_LIST,
+                )
+                self.vna.calibration_on()
+                self.freqs = self.vna.get_freq_vector()
+            self.vna.set_sweeps(sweeps=1)
+            self.vna.unset_average()
+
     def _process_pending_commands(self):
         while not self.cmd_queue.empty():
             try:
                 cmd_name, kwargs = self.cmd_queue.get_nowait()
             except queue.Empty:
                 break
+
+            if cmd_name == "capture_averaged":
+                try:
+                    if self.demo_mode:
+                        self._capture_averaged_demo(kwargs)
+                    elif self.vna is not None:
+                        self._capture_averaged_vna(kwargs)
+                    else:
+                        self.averaged_failed.emit("El VNA aún no está conectado.")
+                except Exception as e:
+                    self.averaged_failed.emit(str(e))
+                continue
 
             if self.demo_mode or self.vna is None:
                 continue
@@ -188,6 +332,148 @@ class VNAWorker(QThread):
         self.wait()
 
 
+class AveragedCaptureDialog(QDialog):
+    """Diálogo de configuración para tomar y guardar una única medida promediada del VNA."""
+
+    def __init__(self, last_settings: dict, suggested_label: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Guardar Medida Única Promediada (VNA)")
+        self.setMinimumWidth(460)
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self.edit_label = QLineEdit(suggested_label)
+        form.addRow("Etiqueta / Nombre:", self.edit_label)
+
+        folder_row = QHBoxLayout()
+        self.edit_folder = QLineEdit(str(last_settings.get("folder", FOLDER_NAME)))
+        btn_browse = QPushButton("Examinar...")
+        btn_browse.clicked.connect(self._browse_folder)
+        folder_row.addWidget(self.edit_folder)
+        folder_row.addWidget(btn_browse)
+        form.addRow("Carpeta de guardado:", folder_row)
+
+        self.combo_mode = QComboBox()
+        self.combo_mode.addItem("Hardware VNA (set_sweeps + set_average)", "vna_hw")
+        self.combo_mode.addItem("Software (Promedio complejo de N barridos)", "sw_complex")
+        mode_idx = self.combo_mode.findData(last_settings.get("avg_mode", "vna_hw"))
+        if mode_idx >= 0:
+            self.combo_mode.setCurrentIndex(mode_idx)
+        form.addRow("Modo de promediado:", self.combo_mode)
+
+        self.spin_sweeps = QSpinBox()
+        self.spin_sweeps.setRange(1, 1000)
+        self.spin_sweeps.setValue(int(last_settings.get("n_sweeps", 10)))
+        form.addRow("Nº Sweeps:", self.spin_sweeps)
+
+        self.spin_average = QSpinBox()
+        self.spin_average.setRange(1, 1000)
+        self.spin_average.setValue(int(last_settings.get("n_average", 10)))
+        form.addRow("Nº Promedios VNA:", self.spin_average)
+
+        self.spin_settling = QDoubleSpinBox()
+        self.spin_settling.setDecimals(2)
+        self.spin_settling.setRange(0.0, 30.0)
+        self.spin_settling.setSingleStep(0.1)
+        self.spin_settling.setSuffix(" s")
+        self.spin_settling.setValue(float(last_settings.get("settling_s", 0.2)))
+        form.addRow("Espera previa (settling):", self.spin_settling)
+
+        self.chk_save_raw = QCheckBox("Guardar barridos individuales (raw)")
+        self.chk_save_raw.setChecked(bool(last_settings.get("save_raw", False)))
+        form.addRow("", self.chk_save_raw)
+
+        self.chk_custom_sweep = QCheckBox("Personalizar barrido VNA (Freq / Puntos / IFBW)")
+        self.chk_custom_sweep.setChecked(bool(last_settings.get("custom_sweep", False)))
+        form.addRow("", self.chk_custom_sweep)
+
+        self.spin_fstart = QDoubleSpinBox()
+        self.spin_fstart.setDecimals(3)
+        self.spin_fstart.setRange(0.01, 100.0)
+        self.spin_fstart.setSingleStep(0.5)
+        self.spin_fstart.setSuffix(" GHz")
+        self.spin_fstart.setValue(float(last_settings.get("f_start", F_START)) / 1e9)
+        form.addRow("F_start:", self.spin_fstart)
+
+        self.spin_fstop = QDoubleSpinBox()
+        self.spin_fstop.setDecimals(3)
+        self.spin_fstop.setRange(0.02, 100.0)
+        self.spin_fstop.setSingleStep(0.5)
+        self.spin_fstop.setSuffix(" GHz")
+        self.spin_fstop.setValue(float(last_settings.get("f_stop", F_STOP)) / 1e9)
+        form.addRow("F_stop:", self.spin_fstop)
+
+        self.spin_points = QSpinBox()
+        self.spin_points.setRange(11, 20001)
+        self.spin_points.setSingleStep(100)
+        self.spin_points.setValue(int(last_settings.get("points", POINTS)))
+        form.addRow("Puntos:", self.spin_points)
+
+        self.spin_ifbw = QDoubleSpinBox()
+        self.spin_ifbw.setDecimals(2)
+        self.spin_ifbw.setRange(0.01, 1000.0)
+        self.spin_ifbw.setSingleStep(1.0)
+        self.spin_ifbw.setSuffix(" kHz")
+        self.spin_ifbw.setValue(float(last_settings.get("ifbw", IFBW)) / 1e3)
+        form.addRow("IFBW:", self.spin_ifbw)
+
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._on_accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.combo_mode.currentIndexChanged.connect(self._sync_enabled_fields)
+        self.chk_custom_sweep.toggled.connect(self._sync_enabled_fields)
+        self._sync_enabled_fields()
+
+    def _browse_folder(self):
+        chosen = QFileDialog.getExistingDirectory(
+            self, "Seleccionar carpeta de guardado", self.edit_folder.text() or "."
+        )
+        if chosen:
+            self.edit_folder.setText(chosen)
+
+    def _sync_enabled_fields(self):
+        is_hw = self.combo_mode.currentData() == "vna_hw"
+        self.spin_average.setEnabled(is_hw)
+        self.chk_save_raw.setEnabled(not is_hw)
+
+        custom = self.chk_custom_sweep.isChecked()
+        for w in (self.spin_fstart, self.spin_fstop, self.spin_points, self.spin_ifbw):
+            w.setEnabled(custom)
+
+    def _on_accept(self):
+        if self.chk_custom_sweep.isChecked() and self.spin_fstart.value() >= self.spin_fstop.value():
+            QMessageBox.warning(
+                self,
+                "Parámetros de barrido inválidos",
+                "F_start debe ser estrictamente menor que F_stop.",
+            )
+            return
+        self.accept()
+
+    def get_params(self) -> dict:
+        return {
+            "label": self.edit_label.text().strip(),
+            "folder": self.edit_folder.text().strip() or FOLDER_NAME,
+            "avg_mode": self.combo_mode.currentData(),
+            "n_sweeps": int(self.spin_sweeps.value()),
+            "n_average": int(self.spin_average.value()),
+            "settling_s": float(self.spin_settling.value()),
+            "save_raw": bool(self.chk_save_raw.isChecked() and self.chk_save_raw.isEnabled()),
+            "custom_sweep": bool(self.chk_custom_sweep.isChecked()),
+            "f_start": float(self.spin_fstart.value() * 1e9),
+            "f_stop": float(self.spin_fstop.value() * 1e9),
+            "points": int(self.spin_points.value()),
+            "ifbw": float(self.spin_ifbw.value() * 1e3),
+        }
+
+
 class VNARealtimeWindow(QMainWindow):
     def __init__(self, demo_mode: bool = False):
         super().__init__()
@@ -199,10 +485,24 @@ class VNARealtimeWindow(QMainWindow):
 
         # Estado de grabación
         self.is_recording = False
+        self.is_averaging = False
         self.record_start_time = 0.0
         self.record_duration = 5.0
         self.recorded_sparams = []
         self.recorded_timestamps = []
+        self.last_avg_settings = {
+            "folder": FOLDER_NAME,
+            "avg_mode": "vna_hw",
+            "n_sweeps": 10,
+            "n_average": 10,
+            "settling_s": 0.2,
+            "save_raw": False,
+            "custom_sweep": False,
+            "f_start": F_START,
+            "f_stop": F_STOP,
+            "points": POINTS,
+            "ifbw": IFBW,
+        }
         self.current_freqs_hz = None
         self.last_freqs_ghz = None
         self.last_sparams = None
@@ -238,6 +538,8 @@ class VNARealtimeWindow(QMainWindow):
         # Iniciar el hilo del VNA
         self.worker = VNAWorker(demo_mode=self.demo_mode)
         self.worker.data_ready.connect(self.update_measurement)
+        self.worker.averaged_ready.connect(self.on_averaged_capture_ready)
+        self.worker.averaged_failed.connect(self.on_averaged_capture_failed)
         self.worker.status_msg.connect(self.statusBar().showMessage)
         self.worker.error_occurred.connect(self.handle_error)
         self.worker.start()
@@ -273,12 +575,23 @@ class VNARealtimeWindow(QMainWindow):
         )
         self.btn_record.clicked.connect(self.start_recording)
 
+        self.btn_save_avg = QPushButton("💾 Guardar Medida Promediada")
+        self.btn_save_avg.setMinimumHeight(32)
+        self.btn_save_avg.setStyleSheet(
+            "font-weight: bold; background-color: #0f766e; color: white; border-radius: 5px; padding: 4px 10px;"
+        )
+        self.btn_save_avg.setToolTip(
+            "Configura sweeps/promedios/barrido y guarda una única medida promediada (6, N_points) en .npz"
+        )
+        self.btn_save_avg.clicked.connect(self.open_averaged_capture_dialog)
+
         self.lbl_rec_status = QLabel("Estado: Monitorizando")
         self.lbl_rec_status.setStyleSheet("color: #555555; margin-left: 6px;")
 
         record_layout.addWidget(lbl_duration)
         record_layout.addWidget(self.spin_duration)
         record_layout.addWidget(self.btn_record)
+        record_layout.addWidget(self.btn_save_avg)
         record_layout.addWidget(self.lbl_rec_status)
 
         # 2. Grupo de Dominio (Frecuencia / Time Domain) y Autoscale
@@ -936,7 +1249,7 @@ class VNARealtimeWindow(QMainWindow):
     # =========================================================================
     def start_recording(self):
         """Activa el almacenamiento de medidas durante el tiempo elegido."""
-        if self.is_recording:
+        if self.is_recording or self.is_averaging:
             return
 
         self.record_duration = self.spin_duration.value()
@@ -946,8 +1259,107 @@ class VNARealtimeWindow(QMainWindow):
         self.is_recording = True
 
         self.btn_record.setEnabled(False)
+        self.btn_save_avg.setEnabled(False)
         self.spin_duration.setEnabled(False)
         self.btn_record.setText("⏳ Grabando...")
+
+    def _suggest_avg_label(self) -> str:
+        mode = "baseline"
+        if isinstance(self.last_ris_info, dict):
+            mode = str(self.last_ris_info.get("mode", mode))
+        rx = (self.spin_rx_x.value(), self.spin_rx_y.value(), self.spin_rx_z.value())
+        return f"{mode}_rx_{rx[0]:+.2f}_{rx[1]:.2f}_{rx[2]:+.2f}".replace("+", "p").replace("-", "m")
+
+    def open_averaged_capture_dialog(self):
+        """Abre el diálogo para configurar el barrido y capturar una única medida promediada."""
+        if self.is_recording or self.is_averaging:
+            QMessageBox.information(
+                self, "Adquisición en curso", "Espera a que finalice la captura actual antes de iniciar otra."
+            )
+            return
+
+        dlg = AveragedCaptureDialog(self.last_avg_settings, self._suggest_avg_label(), parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        params = dlg.get_params()
+        self.last_avg_settings.update(params)
+
+        self.is_averaging = True
+        self.btn_save_avg.setEnabled(False)
+        self.btn_record.setEnabled(False)
+        self.spin_duration.setEnabled(False)
+        self.btn_save_avg.setText("⏳ Promediando...")
+        self.lbl_rec_status.setText(f"📊 Promediando ({params['n_sweeps']} sweeps)...")
+        self.lbl_rec_status.setStyleSheet("font-weight: bold; color: #0f766e; margin-left: 6px;")
+
+        self.worker.enqueue_command("capture_averaged", **params)
+
+    def on_averaged_capture_ready(self, result: dict):
+        """Guarda en disco la única medida promediada resultante y restaura los controles."""
+        params = result["params"]
+        folder = params.get("folder") or FOLDER_NAME
+        os.makedirs(folder, exist_ok=True)
+
+        raw_label = params.get("label") or self._suggest_avg_label()
+        safe_label = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_label).strip("_") or "measure"
+        file_ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+        filename = os.path.join(folder, f"{safe_label}_avg_{file_ts}.npz")
+
+        conf_params = {
+            "label": raw_label,
+            "avg_mode": params["avg_mode"],
+            "n_sweeps": params["n_sweeps"],
+            "n_average": params["n_average"],
+            "settling_s": params["settling_s"],
+            "custom_sweep": params["custom_sweep"],
+            "f_start": params["f_start"] if params["custom_sweep"] else F_START,
+            "f_stop": params["f_stop"] if params["custom_sweep"] else F_STOP,
+            "points": params["points"] if params["custom_sweep"] else len(result["freqs_hz"]),
+            "ifbw": params["ifbw"] if params["custom_sweep"] else IFBW,
+            "pow_dbm_list": POW_DBM_LIST,
+            "sparam_list": SPARAM_LIST,
+            "elapsed_s": float(result["elapsed_s"]),
+            "ris_rx_coords_m": [self.spin_rx_x.value(), self.spin_rx_y.value(), self.spin_rx_z.value()],
+            "ris_tx_coords_m": [self.spin_tx_x.value(), self.spin_tx_y.value(), self.spin_tx_z.value()],
+            "ris_freq_ghz": self.spin_ris_freq.value(),
+        }
+        if isinstance(self.last_ris_info, dict):
+            if "estados_40x40" in self.last_ris_info:
+                conf_params["ris_states_40x40"] = self.last_ris_info["estados_40x40"]
+            if "mode" in self.last_ris_info:
+                conf_params["ris_mode"] = self.last_ris_info["mode"]
+
+        save_kwargs = {
+            "sparams": result["sparams_avg"],
+            "freqs_hz": result["freqs_hz"],
+            "timestamp": np.array(result["timestamp"]),
+            "conf_params": conf_params,
+        }
+        if result.get("sparams_raw") is not None:
+            save_kwargs["sparams_raw"] = result["sparams_raw"]
+
+        np.savez(filename, **save_kwargs)
+
+        self.is_averaging = False
+        self.btn_save_avg.setEnabled(True)
+        self.btn_record.setEnabled(True)
+        self.spin_duration.setEnabled(True)
+        self.btn_save_avg.setText("💾 Guardar Medida Promediada")
+        self.lbl_rec_status.setText(f"✅ Promedio guardado ({params['n_sweeps']} sw, {result['elapsed_s']:.1f}s)")
+        self.lbl_rec_status.setStyleSheet("font-weight: bold; color: #0f766e; margin-left: 6px;")
+        self.statusBar().showMessage(f"Medida única promediada guardada en {filename}")
+
+    def on_averaged_capture_failed(self, err_msg: str):
+        """Restaura la UI e informa al usuario si falla la captura promediada."""
+        self.is_averaging = False
+        self.btn_save_avg.setEnabled(True)
+        self.btn_record.setEnabled(True)
+        self.spin_duration.setEnabled(True)
+        self.btn_save_avg.setText("💾 Guardar Medida Promediada")
+        self.lbl_rec_status.setText("❌ Error en promedio")
+        self.lbl_rec_status.setStyleSheet("font-weight: bold; color: #d9534f; margin-left: 6px;")
+        QMessageBox.critical(self, "Error en captura promediada", f"No se pudo completar la medida promediada:\n{err_msg}")
 
     def update_measurement(self, freqs_ghz: np.ndarray, sparams: np.ndarray, ts: str):
         """Actualiza las gráficas en tiempo real y guarda en el buffer si está grabando."""
@@ -1007,6 +1419,7 @@ class VNARealtimeWindow(QMainWindow):
         )
 
         self.btn_record.setEnabled(True)
+        self.btn_save_avg.setEnabled(True)
         self.spin_duration.setEnabled(True)
         self.btn_record.setText("🔴 Iniciar Grabación y Guardar")
         self.lbl_rec_status.setText(f"✅ Guardado ({len(self.recorded_sparams)} barridos)")
