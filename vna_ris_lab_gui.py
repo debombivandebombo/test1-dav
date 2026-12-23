@@ -30,6 +30,12 @@ def parse_args() -> argparse.Namespace:
         help="Intenta conectar directamente con el VNA Keysight del laboratorio.",
     )
     parser.add_argument(
+        "--vna-resource",
+        type=str,
+        default="",
+        help="Dirección VISA opcional del VNA Keysight (ej. TCPIP0::LABTOP::hislip0::INSTR).",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Ejecuta verificación sin ventana visible usando backend Agg.",
@@ -55,7 +61,11 @@ def main() -> int:
     from vna_ris_lab import VNARISLabApp
 
     demo_mode = not args.vna
-    app = VNARISLabApp(demo_mode=demo_mode, headless=args.self_test)
+    app = VNARISLabApp(
+        demo_mode=demo_mode,
+        headless=args.self_test,
+        vna_resource=args.vna_resource,
+    )
 
     if args.self_test:
         info_wmmse = app.apply_ris_configuration(algorithm="wmmse_mm", force_local_only=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+import traceback
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,6 +14,11 @@ try:
     from mcg_lab_vna_control import connect_vna
 except ImportError:
     connect_vna = None
+
+try:
+    from mcg_lab_vna_control.drivers.keysight_streamline import STREAMLINEVNA
+except ImportError:
+    STREAMLINEVNA = None
 
 SPARAM_LIST = ["S21", "S31", "S41", "S12", "S13", "S14"]
 TRACE_LIST = [1, 2, 3, 4, 5, 6]
@@ -41,7 +47,50 @@ WINDOW_CHOICES: Tuple[Tuple[str, str], ...] = (
 
 def has_vna_driver() -> bool:
     """Indica si el driver real del VNA está disponible en este entorno Python."""
-    return connect_vna is not None
+    return (connect_vna is not None) or (STREAMLINEVNA is not None)
+
+
+def _open_keysight_vna(resource_str: str = ""):
+    """Conecta al VNA Keysight Streamline usando recurso explícito o autodetección + fallback HiSLIP."""
+    res_clean = str(resource_str or "").strip()
+    if res_clean:
+        if STREAMLINEVNA is None:
+            raise RuntimeError("No se pudo importar STREAMLINEVNA desde mcg_lab_vna_control.")
+        vna = STREAMLINEVNA(resource_str=res_clean)
+        vna.open()
+        return vna
+
+    first_err: Optional[Exception] = None
+    if connect_vna is not None:
+        try:
+            return connect_vna(brand="keysight")
+        except Exception as exc:
+            first_err = exc
+
+    # Fallback: buscar recursos HiSLIP en PyVISA (p. ej. TCPIP0::LABTOP::hislip0::INSTR)
+    if STREAMLINEVNA is not None:
+        try:
+            import pyvisa
+
+            resources = pyvisa.ResourceManager().list_resources()
+        except Exception:
+            resources = ()
+
+        hislip_candidates = [r for r in resources if "hislip" in str(r).lower()]
+        for cand in hislip_candidates:
+            vna = STREAMLINEVNA(resource_str=str(cand))
+            try:
+                vna.open()
+                return vna
+            except Exception:
+                try:
+                    vna.close()
+                except Exception:
+                    pass
+
+    if first_err is not None:
+        raise first_err
+    raise RuntimeError("No se encontró ningún VNA Keysight Streamline disponible en PyVISA.")
 
 
 def compute_window(n_points: int, window_name: str) -> np.ndarray:
@@ -111,8 +160,9 @@ def get_full_x_range(freqs_ghz: Optional[np.ndarray], domain: str) -> Tuple[floa
 class VNAWorker:
     """Hilo daemon que adquiere barridos (VNA real o DEMO sintético acoplado a la escena RIS)."""
 
-    def __init__(self, demo_mode: bool = True) -> None:
+    def __init__(self, demo_mode: bool = True, vna_resource: str = "") -> None:
         self.demo_mode = bool(demo_mode)
+        self.vna_resource = str(vna_resource or "").strip()
         self._running = False
         self._paused = False
         self._thread: Optional[threading.Thread] = None
@@ -132,9 +182,11 @@ class VNAWorker:
         }
         self._vna = None
 
-    def start(self, demo_mode: Optional[bool] = None) -> None:
+    def start(self, demo_mode: Optional[bool] = None, vna_resource: Optional[str] = None) -> None:
         if demo_mode is not None:
             self.demo_mode = bool(demo_mode)
+        if vna_resource is not None:
+            self.vna_resource = str(vna_resource).strip()
         self.stop()
         self._running = True
         self._paused = False
@@ -190,7 +242,7 @@ class VNAWorker:
             self._run_hardware()
 
     def _run_hardware(self) -> None:
-        if connect_vna is None:
+        if not has_vna_driver():
             with self._lock:
                 self._error_msg = (
                     "El driver 'mcg_lab_vna_control' no está instalado en este entorno Python. "
@@ -205,7 +257,7 @@ class VNAWorker:
             with self._lock:
                 self._status_msg = "Conectando al VNA Keysight..."
                 self._connected_label = "CONECTANDO"
-            vna = connect_vna(brand="keysight")
+            vna = _open_keysight_vna(self.vna_resource)
             self._vna = vna
             vna.pseudo_preset()
             vna.configure_multiple_sparams(
@@ -243,6 +295,7 @@ class VNAWorker:
 
             vna.run_cont()
         except Exception as exc:
+            traceback.print_exc()
             with self._lock:
                 self._error_msg = str(exc)
                 self._status_msg = "Error de comunicación VNA"

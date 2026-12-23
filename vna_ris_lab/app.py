@@ -131,9 +131,15 @@ class DarkNavigationToolbar(NavigationToolbar2Tk):
 class VNARISLabApp(tk.Tk):
     """Ventana principal de la práctica interactiva VNA + RIS (TX + máx. 2 usuarios)."""
 
-    def __init__(self, demo_mode: bool = True, headless: bool = False) -> None:
+    def __init__(
+        self,
+        demo_mode: bool = True,
+        headless: bool = False,
+        vna_resource: str = "",
+    ) -> None:
         super().__init__()
         self._headless = bool(headless)
+        self._vna_resource = str(vna_resource or "").strip()
         if self._headless:
             self.withdraw()
 
@@ -151,7 +157,7 @@ class VNARISLabApp(tk.Tk):
             tx_pos=DEFAULT_TX_POS,
             boresight="y",
         )
-        self.worker = VNAWorker(demo_mode=demo_mode)
+        self.worker = VNAWorker(demo_mode=demo_mode, vna_resource=self._vna_resource)
 
         self._closing = False
         self._after_id: Optional[str] = None
@@ -1525,7 +1531,7 @@ class VNARISLabApp(tk.Tk):
                 "y pulsa 'Conectar VNA'. Mientras tanto puedes usar el Modo Demo.",
             )
             return
-        self.worker.start(demo_mode=False)
+        self.worker.start(demo_mode=False, vna_resource=self._vna_resource)
         self.btn_pause.configure(text="Pausar")
         self.var_mode_badge.set("VNA")
         self.lbl_badge.configure(style="BadgeLive.TLabel")
@@ -1751,6 +1757,8 @@ class VNARISLabApp(tk.Tk):
         if err_msg and err_msg != self._last_error_shown:
             self._last_error_shown = err_msg
             self.var_status.set(f"Error VNA: {err_msg}")
+            if not self._headless:
+                messagebox.showerror("Error de conexión con el VNA", err_msg)
 
         if frame is not None:
             self._last_freqs_ghz = frame["freqs_ghz"]
