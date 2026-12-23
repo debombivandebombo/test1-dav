@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
+from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any, Dict, List, Optional, Tuple
@@ -603,7 +604,7 @@ class VNARISLabApp(tk.Tk):
         ttk.Checkbutton(tr_row, text="UE 2 (S31 / S13)", variable=self.var_show_ue2, command=self._update_trace_visibility).pack(side="left")
 
         tip = ttk.Frame(parent, style="Card.TFrame", padding=(9, 6))
-        tip.pack(fill="x")
+        tip.pack(fill="x", pady=(0, 7))
         ttk.Label(
             tip,
             text="Interacción:\n• Mapa: clic izq. mueve UE 1 | clic der. mueve UE 2\n• Gráficas VNA: rueda o barra de zoom/pan para ajustar ejes.",
@@ -612,6 +613,24 @@ class VNARISLabApp(tk.Tk):
             wraplength=296,
             justify="left",
         ).pack(anchor="w")
+
+        # 4. Ventana de Estado / Mensajes (RIS y VNA)
+        lf_log = ttk.Labelframe(parent, text="Estado / Mensajes (RIS y VNA)", padding=(8, 6))
+        lf_log.pack(fill="x", pady=(0, 8))
+
+        self.txt_status_log = tk.Text(
+            lf_log,
+            height=5,
+            bg=BG_PLOT,
+            fg=FG_PRIMARY,
+            insertbackground=FG_PRIMARY,
+            relief="flat",
+            font=("Consolas", 8),
+            wrap="word",
+            state="disabled",
+        )
+        self.txt_status_log.pack(fill="x", expand=True)
+        self._append_status_log("Listo. Marca 'UDP RIS' arriba a la derecha para enviar a la RIS.")
 
     def _build_polar_user_row(
         self,
@@ -1038,27 +1057,48 @@ class VNARISLabApp(tk.Tk):
             self.var_ris_port.set(str(port))
         self.engine.set_endpoint(ip, port)
 
+    def _append_status_log(self, msg: str) -> None:
+        """Añade un mensaje con hora a la caja 'Estado / Mensajes' de la barra izquierda."""
+        if not hasattr(self, "txt_status_log") or self.txt_status_log is None:
+            return
+        ts = datetime.now().strftime("%H:%M:%S")
+        try:
+            self.txt_status_log.configure(state="normal")
+            self.txt_status_log.insert("end", f"[{ts}] {msg}\n")
+            lines = int(self.txt_status_log.index("end-1c").split(".")[0])
+            if lines > 40:
+                self.txt_status_log.delete("1.0", f"{lines - 40}.0")
+            self.txt_status_log.see("end")
+            self.txt_status_log.configure(state="disabled")
+        except tk.TclError:
+            pass
+
+    def _set_status(self, msg: str, log: bool = True) -> None:
+        self.var_status.set(msg)
+        if log:
+            self._append_status_log(msg)
+
     def _on_udp_toggle(self) -> None:
         self._sync_endpoint()
         if self.var_send_udp.get():
             msg = f"UDP activo -> {self.engine.server_ip}:{self.engine.server_port}"
-            self.var_status.set(msg)
+            self._set_status(msg)
             self.var_udp_status.set(msg)
         else:
             msg = "UDP desactivado (solo simulación local)"
-            self.var_status.set(msg)
+            self._set_status(msg)
             self.var_udp_status.set(msg)
 
     def _on_ris_on(self) -> None:
         self._sync_endpoint()
         _, msg = self.engine.turn_on()
-        self.var_status.set(msg)
+        self._set_status(msg)
         self.var_udp_status.set(msg)
 
     def _on_ris_off(self) -> None:
         self._sync_endpoint()
         _, msg = self.engine.turn_off()
-        self.var_status.set(msg)
+        self._set_status(msg)
         self.var_udp_status.set(msg)
 
     def _on_user_toggle(self) -> None:
@@ -1254,14 +1294,14 @@ class VNARISLabApp(tk.Tk):
 
         if info["udp_error"]:
             msg = f"Error UDP: {info['udp_error']}"
-            self.var_status.set(f"Máscara aplicada en simulación ({msg})")
+            self._set_status(f"Máscara aplicada en simulación ({msg})")
             self.var_udp_status.set(msg)
         elif info["udp_sent"]:
             msg = f"[{disp_alg}] Enviada a {self.engine.server_ip}:{self.engine.server_port} ({info['latency_ms']:.1f} ms)"
-            self.var_status.set(msg)
+            self._set_status(msg)
             self.var_udp_status.set(msg)
         else:
-            self.var_status.set(
+            self._set_status(
                 f"[{disp_alg}] Calculada en {info['latency_ms']:.1f} ms (f = {f_ghz:.2f} GHz, {len(ues)} UE{'s' if len(ues) != 1 else ''})"
             )
         return info
@@ -1563,7 +1603,7 @@ class VNARISLabApp(tk.Tk):
         self.btn_pause.configure(text="Pausar")
         self.var_mode_badge.set("DEMO")
         self.lbl_badge.configure(style="BadgeDemo.TLabel")
-        self.var_status.set("Modo DEMO activo (señales sintéticas acopladas al mapa RIS).")
+        self._set_status("Modo DEMO activo (señales sintéticas acopladas al mapa RIS).")
 
     def _switch_to_vna(self) -> None:
         if not has_vna_driver():
@@ -1800,7 +1840,7 @@ class VNARISLabApp(tk.Tk):
 
         if err_msg and err_msg != self._last_error_shown:
             self._last_error_shown = err_msg
-            self.var_status.set(f"Error VNA: {err_msg}")
+            self._set_status(f"Error VNA: {err_msg}")
             if not self._headless:
                 messagebox.showerror("Error de conexión con el VNA", err_msg)
 
