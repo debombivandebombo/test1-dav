@@ -297,41 +297,49 @@ class VNARISLabApp(tk.Tk):
         self.btn_pause = ttk.Button(
             top_actions, text="Pausar", style="Secondary.TButton", command=self._toggle_pause
         )
-        self.btn_pause.pack(side="left", padx=(2, 8))
-
-        ttk.Separator(top_actions, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
-
-        ttk.Checkbutton(
-            top_actions,
-            text="UDP RIS",
-            variable=self.var_send_udp,
-            command=self._on_udp_toggle,
-        ).pack(side="left", padx=(4, 4))
-
-        ent_ip = ttk.Entry(top_actions, textvariable=self.var_ris_ip, width=14)
-        ent_ip.pack(side="left", padx=2)
-        ent_ip.bind("<Return>", lambda _e: self._sync_endpoint())
-
-        ent_port = ttk.Entry(top_actions, textvariable=self.var_ris_port, width=6)
-        ent_port.pack(side="left", padx=(0, 4))
-        ent_port.bind("<Return>", lambda _e: self._sync_endpoint())
-
-        ttk.Button(
-            top_actions, text="ON", style="Success.TButton", width=4, command=self._on_ris_on
-        ).pack(side="left", padx=1)
-        ttk.Button(
-            top_actions, text="OFF", style="Danger.TButton", width=4, command=self._on_ris_off
-        ).pack(side="left", padx=1)
+        self.btn_pause.pack(side="left", padx=2)
 
         tk.Frame(self, bg=BORDER, height=1).pack(fill="x", side="top")
 
         body = ttk.Frame(self, style="TFrame", padding=(10, 6))
         body.pack(fill="both", expand=True, side="top")
 
-        left_col = ttk.Frame(body, style="TFrame", width=332)
-        left_col.pack(side="left", fill="y", padx=(0, 10))
-        left_col.pack_propagate(False)
-        self._build_left_controls(left_col)
+        # Panel lateral izquierdo con scroll vertical
+        left_outer = ttk.Frame(body, style="TFrame", width=348)
+        left_outer.pack(side="left", fill="y", padx=(0, 10))
+        left_outer.pack_propagate(False)
+
+        self._left_canvas = tk.Canvas(
+            left_outer, bg=BG_ROOT, highlightthickness=0, borderwidth=0
+        )
+        left_scroll = ttk.Scrollbar(
+            left_outer, orient="vertical", command=self._left_canvas.yview
+        )
+        self._left_canvas.configure(yscrollcommand=left_scroll.set)
+        left_scroll.pack(side="right", fill="y")
+        self._left_canvas.pack(side="left", fill="both", expand=True)
+
+        left_inner = ttk.Frame(self._left_canvas, style="TFrame")
+        self._left_canvas_win = self._left_canvas.create_window(
+            (0, 0), window=left_inner, anchor="nw"
+        )
+
+        def _on_left_inner_cfg(_event) -> None:
+            self._left_canvas.configure(scrollregion=self._left_canvas.bbox("all"))
+
+        def _on_left_canvas_cfg(event) -> None:
+            self._left_canvas.itemconfigure(self._left_canvas_win, width=event.width)
+
+        def _on_left_wheel(event) -> None:
+            if event.delta:
+                self._left_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        left_inner.bind("<Configure>", _on_left_inner_cfg)
+        self._left_canvas.bind("<Configure>", _on_left_canvas_cfg)
+        self._left_canvas.bind("<Enter>", lambda _e: self._left_canvas.bind_all("<MouseWheel>", _on_left_wheel))
+        self._left_canvas.bind("<Leave>", lambda _e: self._left_canvas.unbind_all("<MouseWheel>"))
+
+        self._build_left_controls(left_inner)
 
         right_col = ttk.Frame(body, style="TFrame")
         right_col.pack(side="left", fill="both", expand=True)
@@ -344,6 +352,36 @@ class VNARISLabApp(tk.Tk):
         ttk.Label(status_bar, textvariable=self.var_vna_stamp, style="Metric.TLabel").pack(side="right")
 
     def _build_left_controls(self, parent: ttk.Frame) -> None:
+        # 0. Conexión RIS Física (UDP)
+        lf_udp = ttk.Labelframe(parent, text="Conexión RIS Física (UDP)", padding=(10, 6))
+        lf_udp.pack(fill="x", pady=(0, 7))
+
+        udp_row1 = ttk.Frame(lf_udp, style="Panel.TFrame")
+        udp_row1.pack(fill="x", pady=(0, 4))
+        ttk.Checkbutton(
+            udp_row1,
+            text="Enviar a RIS física (UDP)",
+            variable=self.var_send_udp,
+            command=self._on_udp_toggle,
+        ).pack(side="left")
+        ttk.Button(
+            udp_row1, text="OFF", style="Danger.TButton", width=4, command=self._on_ris_off
+        ).pack(side="right", padx=(2, 0))
+        ttk.Button(
+            udp_row1, text="ON", style="Success.TButton", width=4, command=self._on_ris_on
+        ).pack(side="right", padx=2)
+
+        udp_row2 = ttk.Frame(lf_udp, style="Panel.TFrame")
+        udp_row2.pack(fill="x")
+        ttk.Label(udp_row2, text="IP:", style="Muted.TLabel").pack(side="left")
+        ent_ip = ttk.Entry(udp_row2, textvariable=self.var_ris_ip, width=15)
+        ent_ip.pack(side="left", expand=True, fill="x", padx=(4, 6))
+        ent_ip.bind("<Return>", lambda _e: self._sync_endpoint())
+        ttk.Label(udp_row2, text="Puerto:", style="Muted.TLabel").pack(side="left")
+        ent_port = ttk.Entry(udp_row2, textvariable=self.var_ris_port, width=7)
+        ent_port.pack(side="left", padx=(4, 0))
+        ent_port.bind("<Return>", lambda _e: self._sync_endpoint())
+
         # 1. Escenario: TX (X, Y, Z) + Usuarios (casilla individual + ángulo y distancia, elevación 0)
         lf_scene = ttk.Labelframe(parent, text="Entorno (TX + 2 Usuarios)", padding=(10, 7))
         lf_scene.pack(fill="x", pady=(0, 7))
@@ -562,9 +600,8 @@ class VNARISLabApp(tk.Tk):
 
         tr_row = ttk.Frame(lf_vna, style="Panel.TFrame")
         tr_row.pack(fill="x")
-        ttk.Checkbutton(tr_row, text="UE1", variable=self.var_show_ue1, command=self._update_trace_visibility).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(tr_row, text="UE2", variable=self.var_show_ue2, command=self._update_trace_visibility).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(tr_row, text="Aux (S41/14)", variable=self.var_show_aux, command=self._update_trace_visibility).pack(side="left")
+        ttk.Checkbutton(tr_row, text="UE 1 (S21 / S12)", variable=self.var_show_ue1, command=self._update_trace_visibility).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(tr_row, text="UE 2 (S31 / S13)", variable=self.var_show_ue2, command=self._update_trace_visibility).pack(side="left")
 
         tip = ttk.Frame(parent, style="Card.TFrame", padding=(9, 6))
         tip.pack(fill="x")
@@ -795,6 +832,10 @@ class VNARISLabApp(tk.Tk):
         )
         self.ax_hm.set_xlim(*HEATMAP_X_RANGE)
         self.ax_hm.set_ylim(0.0, HEATMAP_Y_RANGE[1])
+        self.ax_hm.set_xticks(np.arange(-3.5, 3.6, 0.5))
+        self.ax_hm.set_yticks(np.arange(0.0, 4.6, 0.5))
+        self.ax_hm.set_axisbelow(False)
+        self.ax_hm.grid(True, which="major", color="white", linestyle=":", linewidth=0.75, alpha=0.38, zorder=4)
         leg_hm = self.ax_hm.legend(loc="upper right", fontsize=7.5, frameon=True, ncol=3)
         style_dark_legend(leg_hm)
 
@@ -860,18 +901,14 @@ class VNARISLabApp(tk.Tk):
             grid_alpha=0.28,
         )
 
-        self.vna_lines = []
-        dl_labels = ("S21 (UE1)", "S31 (UE2)", "S41 (Aux)")
-        for i in range(3):
-            (ln,) = self.ax_dl.plot([], [], color=DL_COLORS[i], lw=1.45, label=dl_labels[i], alpha=0.95)
-            self.vna_lines.append(ln)
-        ul_labels = ("S12 (UE1)", "S13 (UE2)", "S14 (Aux)")
-        for i in range(3):
-            (ln,) = self.ax_ul.plot([], [], color=UL_COLORS[i], lw=1.45, label=ul_labels[i], alpha=0.95)
-            self.vna_lines.append(ln)
+        self.vna_lines: Dict[int, Any] = {}
+        (self.vna_lines[0],) = self.ax_dl.plot([], [], color=DL_COLORS[0], lw=1.45, label="S21 (UE1)", alpha=0.95)
+        (self.vna_lines[1],) = self.ax_dl.plot([], [], color=DL_COLORS[1], lw=1.45, label="S31 (UE2)", alpha=0.95)
+        (self.vna_lines[3],) = self.ax_ul.plot([], [], color=UL_COLORS[0], lw=1.45, label="S12 (UE1)", alpha=0.95)
+        (self.vna_lines[4],) = self.ax_ul.plot([], [], color=UL_COLORS[1], lw=1.45, label="S13 (UE2)", alpha=0.95)
 
-        style_dark_legend(self.ax_dl.legend(loc="upper right", fontsize=7.8, ncol=3, frameon=True))
-        style_dark_legend(self.ax_ul.legend(loc="upper right", fontsize=7.8, ncol=3, frameon=True))
+        style_dark_legend(self.ax_dl.legend(loc="upper right", fontsize=7.8, ncol=2, frameon=True))
+        style_dark_legend(self.ax_ul.legend(loc="upper right", fontsize=7.8, ncol=2, frameon=True))
 
         self.ax_dl.set_xlim(F_START / 1e9, F_STOP / 1e9)
         self.ax_ul.set_xlim(F_START / 1e9, F_STOP / 1e9)
@@ -1305,8 +1342,8 @@ class VNARISLabApp(tk.Tk):
         """Devuelve (trace_idx, x_snap, y_snap) del punto visualmente más cercano al cursor en 2D."""
         if self._last_x_vec is None or self._last_mag_db is None or len(self._last_x_vec) == 0:
             return None
-        trace_indices = (0, 1, 2) if ax_key == "dl" else (3, 4, 5)
-        visible = [i for i in trace_indices if self.vna_lines[i].get_visible()]
+        trace_indices = (0, 1) if ax_key == "dl" else (3, 4)
+        visible = [i for i in trace_indices if i in self.vna_lines and self.vna_lines[i].get_visible()]
         if not visible:
             return None
 
@@ -1392,7 +1429,7 @@ class VNARISLabApp(tk.Tk):
                 art["pin_ann"].set_visible(False)
 
         art = self._vna_marker_artists[ax_key]
-        if not self.vna_lines[tr_idx].get_visible():
+        if tr_idx not in self.vna_lines or not self.vna_lines[tr_idx].get_visible():
             art["pin_pt"].set_visible(False)
             art["pin_ann"].set_visible(False)
             return
@@ -1612,10 +1649,10 @@ class VNARISLabApp(tk.Tk):
     def _update_trace_visibility(self) -> None:
         show_u1 = self.var_show_ue1.get()
         show_u2 = self.var_show_ue2.get()
-        show_aux = self.var_show_aux.get()
-        vis = [show_u1, show_u2, show_aux, show_u1, show_u2, show_aux]
-        for ln, flag in zip(self.vna_lines, vis):
-            ln.set_visible(flag)
+        self.vna_lines[0].set_visible(show_u1)
+        self.vna_lines[1].set_visible(show_u2)
+        self.vna_lines[3].set_visible(show_u1)
+        self.vna_lines[4].set_visible(show_u2)
         self.canvas_vna.draw_idle()
 
     def autoscale_y(self) -> None:
@@ -1627,7 +1664,7 @@ class VNARISLabApp(tk.Tk):
         if not np.any(mask):
             mask = np.ones_like(self._last_x_vec, dtype=bool)
 
-        visible_idx = [i for i, ln in enumerate(self.vna_lines) if ln.get_visible()]
+        visible_idx = [i for i, ln in self.vna_lines.items() if ln.get_visible()]
         if not visible_idx:
             return
         data = self._last_mag_db[visible_idx][:, mask]
@@ -1656,8 +1693,8 @@ class VNARISLabApp(tk.Tk):
         )
         self._last_x_vec = x_vec
         self._last_mag_db = mag_db
-        for i in range(6):
-            self.vna_lines[i].set_data(x_vec, mag_db[i, :])
+        for i, ln in self.vna_lines.items():
+            ln.set_data(x_vec, mag_db[i, :])
 
         self._render_pinned_marker()
 
@@ -1765,7 +1802,7 @@ class VNARISLabApp(tk.Tk):
             self._last_sparams = frame["sparams"]
             self._refresh_vna_plots()
             src = "DEMO" if frame.get("demo") else "VNA"
-            self.var_vna_stamp.set(f"{src} | {len(SPARAM_LIST)} trazas | {frame['timestamp']}")
+            self.var_vna_stamp.set(f"{src} | 4 trazas | {frame['timestamp']}")
 
         self._schedule_poll()
 
