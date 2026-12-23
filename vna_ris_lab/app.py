@@ -144,8 +144,12 @@ class VNARISLabApp(tk.Tk):
             self.withdraw()
 
         self.title("Laboratorio VNA + RIS 40x40 | Práctica Interactiva")
-        self.geometry("1480x900")
-        self.minsize(1180, 740)
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        win_w = min(1440, max(980, sw - 40))
+        win_h = min(840, max(620, sh - 80))
+        self.geometry(f"{win_w}x{win_h}")
+        self.minsize(960, 600)
         self.configure(bg=BG_ROOT)
         apply_dark_ttk_theme(self)
 
@@ -248,6 +252,7 @@ class VNARISLabApp(tk.Tk):
 
         self.var_mode_badge = tk.StringVar(value="DEMO" if self.worker.demo_mode else "VNA")
         self.var_status = tk.StringVar(value="Listo. Haz clic en el mapa para mover UE 1 o UE 2.")
+        self.var_udp_status = tk.StringVar(value="UDP desactivado (solo simulación local)")
         self.var_alg_note = tk.StringVar(value="WMMSE-MM activo para optimizar 1 o 2 usuarios.")
         self.var_ris_meta = tk.StringVar(value="0°: 50.0% | 180°: 50.0% | -- ms")
         self.var_hm_metrics = tk.StringVar(value="UE 1: -- dB | UE 2: -- dB")
@@ -381,6 +386,14 @@ class VNARISLabApp(tk.Tk):
         ent_port = ttk.Entry(udp_row2, textvariable=self.var_ris_port, width=7)
         ent_port.pack(side="left", padx=(4, 0))
         ent_port.bind("<Return>", lambda _e: self._sync_endpoint())
+
+        ttk.Label(
+            lf_udp,
+            textvariable=self.var_udp_status,
+            style="Metric.TLabel",
+            wraplength=296,
+            justify="left",
+        ).pack(anchor="w", pady=(5, 0))
 
         # 1. Escenario: TX (X, Y, Z) + Usuarios (casilla individual + ángulo y distancia, elevación 0)
         lf_scene = ttk.Labelframe(parent, text="Entorno (TX + 2 Usuarios)", padding=(10, 7))
@@ -1042,19 +1055,25 @@ class VNARISLabApp(tk.Tk):
     def _on_udp_toggle(self) -> None:
         self._sync_endpoint()
         if self.var_send_udp.get():
-            self.var_status.set(f"Envío UDP activado hacia {self.engine.server_ip}:{self.engine.server_port}")
+            msg = f"UDP activo -> {self.engine.server_ip}:{self.engine.server_port}"
+            self.var_status.set(msg)
+            self.var_udp_status.set(msg)
         else:
-            self.var_status.set("Envío UDP desactivado (solo simulación local).")
+            msg = "UDP desactivado (solo simulación local)"
+            self.var_status.set(msg)
+            self.var_udp_status.set(msg)
 
     def _on_ris_on(self) -> None:
         self._sync_endpoint()
         _, msg = self.engine.turn_on()
         self.var_status.set(msg)
+        self.var_udp_status.set(msg)
 
     def _on_ris_off(self) -> None:
         self._sync_endpoint()
         _, msg = self.engine.turn_off()
         self.var_status.set(msg)
+        self.var_udp_status.set(msg)
 
     def _on_user_toggle(self) -> None:
         u1_on = self.var_ue1_enabled.get()
@@ -1248,11 +1267,13 @@ class VNARISLabApp(tk.Tk):
         self._refresh_heatmap_and_markers(precomputed_metrics=info["ue_metrics"])
 
         if info["udp_error"]:
-            self.var_status.set(f"Máscara aplicada en simulación (Error UDP: {info['udp_error']})")
+            msg = f"Error UDP: {info['udp_error']}"
+            self.var_status.set(f"Máscara aplicada en simulación ({msg})")
+            self.var_udp_status.set(msg)
         elif info["udp_sent"]:
-            self.var_status.set(
-                f"[{disp_alg}] Enviada a {self.engine.server_ip}:{self.engine.server_port} en {info['latency_ms']:.1f} ms"
-            )
+            msg = f"[{disp_alg}] Enviada a {self.engine.server_ip}:{self.engine.server_port} ({info['latency_ms']:.1f} ms)"
+            self.var_status.set(msg)
+            self.var_udp_status.set(msg)
         else:
             self.var_status.set(
                 f"[{disp_alg}] Calculada en {info['latency_ms']:.1f} ms (f = {f_ghz:.2f} GHz, {len(ues)} UE{'s' if len(ues) != 1 else ''})"
