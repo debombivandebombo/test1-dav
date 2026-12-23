@@ -302,7 +302,31 @@ class VNARISLabApp(tk.Tk):
         self.btn_pause = ttk.Button(
             top_actions, text="Pausar", style="Secondary.TButton", command=self._toggle_pause
         )
-        self.btn_pause.pack(side="left", padx=2)
+        self.btn_pause.pack(side="left", padx=(2, 8))
+
+        ttk.Separator(top_actions, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
+
+        ttk.Checkbutton(
+            top_actions,
+            text="UDP RIS",
+            variable=self.var_send_udp,
+            command=self._on_udp_toggle,
+        ).pack(side="left", padx=(4, 4))
+
+        ent_ip = ttk.Entry(top_actions, textvariable=self.var_ris_ip, width=14)
+        ent_ip.pack(side="left", padx=2)
+        ent_ip.bind("<Return>", lambda _e: self._sync_endpoint())
+
+        ent_port = ttk.Entry(top_actions, textvariable=self.var_ris_port, width=6)
+        ent_port.pack(side="left", padx=(0, 4))
+        ent_port.bind("<Return>", lambda _e: self._sync_endpoint())
+
+        ttk.Button(
+            top_actions, text="ON", style="Success.TButton", width=4, command=self._on_ris_on
+        ).pack(side="left", padx=1)
+        ttk.Button(
+            top_actions, text="OFF", style="Danger.TButton", width=4, command=self._on_ris_off
+        ).pack(side="left", padx=1)
 
         tk.Frame(self, bg=BORDER, height=1).pack(fill="x", side="top")
 
@@ -357,44 +381,6 @@ class VNARISLabApp(tk.Tk):
         ttk.Label(status_bar, textvariable=self.var_vna_stamp, style="Metric.TLabel").pack(side="right")
 
     def _build_left_controls(self, parent: ttk.Frame) -> None:
-        # 0. Conexión RIS Física (UDP)
-        lf_udp = ttk.Labelframe(parent, text="Conexión RIS Física (UDP)", padding=(10, 6))
-        lf_udp.pack(fill="x", pady=(0, 7))
-
-        udp_row1 = ttk.Frame(lf_udp, style="Panel.TFrame")
-        udp_row1.pack(fill="x", pady=(0, 4))
-        ttk.Checkbutton(
-            udp_row1,
-            text="Enviar a RIS física (UDP)",
-            variable=self.var_send_udp,
-            command=self._on_udp_toggle,
-        ).pack(side="left")
-        ttk.Button(
-            udp_row1, text="OFF", style="Danger.TButton", width=4, command=self._on_ris_off
-        ).pack(side="right", padx=(2, 0))
-        ttk.Button(
-            udp_row1, text="ON", style="Success.TButton", width=4, command=self._on_ris_on
-        ).pack(side="right", padx=2)
-
-        udp_row2 = ttk.Frame(lf_udp, style="Panel.TFrame")
-        udp_row2.pack(fill="x")
-        ttk.Label(udp_row2, text="IP:", style="Muted.TLabel").pack(side="left")
-        ent_ip = ttk.Entry(udp_row2, textvariable=self.var_ris_ip, width=15)
-        ent_ip.pack(side="left", expand=True, fill="x", padx=(4, 6))
-        ent_ip.bind("<Return>", lambda _e: self._sync_endpoint())
-        ttk.Label(udp_row2, text="Puerto:", style="Muted.TLabel").pack(side="left")
-        ent_port = ttk.Entry(udp_row2, textvariable=self.var_ris_port, width=7)
-        ent_port.pack(side="left", padx=(4, 0))
-        ent_port.bind("<Return>", lambda _e: self._sync_endpoint())
-
-        ttk.Label(
-            lf_udp,
-            textvariable=self.var_udp_status,
-            style="Metric.TLabel",
-            wraplength=296,
-            justify="left",
-        ).pack(anchor="w", pady=(5, 0))
-
         # 1. Escenario: TX (X, Y, Z) + Usuarios (casilla individual + ángulo y distancia, elevación 0)
         lf_scene = ttk.Labelframe(parent, text="Entorno (TX + 2 Usuarios)", padding=(10, 7))
         lf_scene.pack(fill="x", pady=(0, 7))
